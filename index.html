@@ -74,6 +74,8 @@ button{cursor:pointer}
 .stat>span{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
 .stat>b{font-family:var(--display);font-size:1.7rem;font-variant-numeric:tabular-nums}
 .stat.wide{grid-column:1/-1}
+.stat .sides{font-size:.78rem;font-weight:800;color:var(--muted)}
+.stat .sides i{font-style:normal}.stat .sides .r{color:#ff7a7c}.stat .sides .bl{color:#6aa8ff}
 .stars{font-style:normal;color:var(--gold);font-size:.8em;letter-spacing:.05em;white-space:nowrap}
 .runlist{display:flex;flex-direction:column;gap:6px;margin-top:4px;font-size:.9rem;font-variant-numeric:tabular-nums}
 .runlist strong{color:var(--glow);margin-left:6px}
@@ -587,9 +589,9 @@ function timelineSVG(W=3600){
 /* Run statistics. A run = ↑ to the next ↓. Time in launch = ↓ to the next ↑.
    Points per run count only what each run adds to a mission's best score, so the runs add up to the mission total. */
 function runStats(){
-  const runs = [], gaps = [], best = {}; let cur = null, lastIn = null;
+  const runs = [], gaps = [], best = {}, bySide = {red:[], blue:[]}; let cur = null, lastIn = null;
   S.steps.forEach(s => {
-    if(s.type==="out"){ if(lastIn) gaps.push(Math.max(0, s.t - lastIn.t)); cur = {side:s.side, start:s.t, end:null, endSide:null, pts:0}; runs.push(cur); }
+    if(s.type==="out"){ if(lastIn){ const g = Math.max(0, s.t - lastIn.t); gaps.push(g); bySide[lastIn.side].push(g); } cur = {side:s.side, start:s.t, end:null, endSide:null, pts:0}; runs.push(cur); }
     else if(s.type==="in"){ if(cur){ cur.end = s.t; cur.endSide = s.side; cur = null; } lastIn = s; }
     else if(cur){ const before = best[s.id]||0; best[s.id] = Math.max(before, s.points||0); cur.pts += best[s.id] - before; }
   });
@@ -598,7 +600,10 @@ function runStats(){
   const inLaunch = gaps.reduce((a,b)=>a+b,0), inRuns = runs.reduce((a,r)=>a+r.len,0);
   // unused time = what was left on the clock when End was pressed (0 if the clock ran out)
   const done = ended || remainMs<=0, unused = done ? Math.max(0, Math.ceil(remainMs/1000)) : null; // matches what the clock shows
-  return {runs, gaps, inLaunch, inRuns, avgLaunch: gaps.length ? inLaunch/gaps.length : 0, unused};
+  // average time in each launch area: each stay counts for the area the robot came back to (↓) and waited in
+  const avgOf = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
+  return {runs, gaps, inLaunch, inRuns, avgLaunch: gaps.length ? inLaunch/gaps.length : 0, unused,
+    avgRed: avgOf(bySide.red), avgBlue: avgOf(bySide.blue), nRed: bySide.red.length, nBlue: bySide.blue.length};
 }
 // amounts of time: under a minute shows as seconds ("42 sec"), otherwise m:ss
 const dur = s => (s = Math.max(0, Math.round(s))) < 60 ? `${s} sec` : fmt(s);
@@ -613,7 +618,8 @@ const statTiles = st => [
 function renderStats(){
   const st = runStats();
   const stars = launchStars(st);
-  $("runStats").innerHTML = statTiles(st).map(([l,v],i) => `<div class="stat"><span>${l}</span><b>${v}${i===1 && stars ? ` <i class="stars" title="${stars} star${stars>1?"s":""}">${"★".repeat(stars)}</i>` : ""}</b></div>`).join("") + `
+  const sides = `<span class="sides"><i class="r">Red ${st.avgRed==null ? "–" : dur(st.avgRed)}</i> · <i class="bl">Blue ${st.avgBlue==null ? "–" : dur(st.avgBlue)}</i></span>`;
+  $("runStats").innerHTML = statTiles(st).map(([l,v],i) => `<div class="stat"><span>${l}</span><b>${v}${i===1 && stars ? ` <i class="stars" title="${stars} star${stars>1?"s":""}">${"★".repeat(stars)}</i>` : ""}</b>${i===1 ? sides : ""}</div>`).join("") + `
     <div class="stat wide"><span>Points per run</span><div class="runlist">${st.runs.length ? st.runs.map((r,i)=>
       `<div><b>Run ${i+1}</b> <span class="chip ${r.side}">${LAUNCH[r.side].label} ↑ ${fmt(r.start)}</span> → ${r.open ? `<em>still out</em>` : `<span class="chip ${r.endSide}">${LAUNCH[r.endSide].label} ↓ ${fmt(r.end)}</span>`} · ${dur(r.len)} <strong>${r.pts} pts</strong></div>`).join("")
       : `<div class="empty">Runs appear here once the robot leaves a launch area.</div>`}</div></div>`;
@@ -926,7 +932,7 @@ async function buildImage(r){
   ctx0.font = `600 46px ${B}`;
   const routeLines = wrap(ctx0, "Route: " + (r.route || "none"), W-200);
   const TL = timelineSVG(W), ST = runStats(), SROWS = Math.max(1, Math.ceil(ST.runs.length/2));
-  const TLH = 150 + TL.H + 40 + 350 + SROWS*76;
+  const TLH = 150 + TL.H + 40 + 400 + SROWS*76;
   const H = HEAD + MH + TLH + PANEL + routeLines.length*62 + 90;
   const c = document.createElement("canvas"); c.width=W; c.height=H; const g=c.getContext("2d");
   g.fillStyle="#0b1a14"; g.fillRect(0,0,W,H);
@@ -978,23 +984,28 @@ async function buildImage(r){
     ST.runs.length > 0 && Math.round(ST.inLaunch) > Math.round(ST.inRuns),
     false];
   tiles.forEach(([lab,val],i) => { const x = 90 + i*(tw+40);
-    g.fillStyle = warn[i] ? "#4a1416" : "#183428"; g.fillRect(x, sy, tw, 240);
-    if(warn[i]){ g.strokeStyle="#e0383b"; g.lineWidth=8; g.strokeRect(x+4, sy+4, tw-8, 232); }
+    g.fillStyle = warn[i] ? "#4a1416" : "#183428"; g.fillRect(x, sy, tw, 290);
+    if(warn[i]){ g.strokeStyle="#e0383b"; g.lineWidth=8; g.strokeRect(x+4, sy+4, tw-8, 282); }
     g.fillStyle = warn[i] ? "#ff9a9c" : "#9fbfae"; g.font=`700 40px ${D}`; g.fillText(lab, x+36, sy+64);
     g.fillStyle = warn[i] ? "#ff6b6e" : "#e9f5ee"; g.font=`700 92px ${D}`; g.fillText(val, x+36, sy+160);
     // Average launch time vs. this team's last match: green ↓ = faster, red ↑ = slower
     let ex = x + 36 + g.measureText(val).width;   // where the next thing after the value can go
     // gold stars for a quick average launch time
     const nStars = i===1 ? launchStars(ST) : 0;
+    // average time in each launch area, under the overall average
+    if(i===1){ g.font=`700 36px ${B}`; let lx = x + 36;
+      const part = (txt, col) => { g.fillStyle = col; g.fillText(txt, lx, sy + 214); lx += g.measureText(txt).width; };
+      part(`Red ${ST.avgRed==null ? "–" : dur(ST.avgRed)}`, "#ff7a7c"); part("  ·  ", "#9fbfae"); part(`Blue ${ST.avgBlue==null ? "–" : dur(ST.avgBlue)}`, "#6aa8ff");
+      g.font=`700 92px ${D}`; }
     for(let k=0; k<nStars; k++){ drawStar(g, ex + 52 + k*64, sy + 126, 28, "#ffd166"); }
     if(nStars) ex += 24 + nStars*64;
     if(i===1 && r.avgLaunch!=null && typeof r.prevAvg==="number" && r.avgLaunch!==r.prevAvg){
       const up = r.avgLaunch > r.prevAvg, ax = ex + 60, ay = sy + 128, col = up ? "#e0383b" : GREEN;
       g.save(); g.translate(ax, ay); g.fillStyle = col; g.beginPath(); g.moveTo(0, up?-46:46); g.lineTo(34, up?-6:6); g.lineTo(13, up?-6:6);
       g.lineTo(13, up?44:-44); g.lineTo(-13, up?44:-44); g.lineTo(-13, up?-6:6); g.lineTo(-34, up?-6:6); g.closePath(); g.fill(); g.restore();
-      g.fillStyle="#9fbfae"; g.font=`600 34px ${B}`; g.fillText(`last match ${dur(r.prevAvg)}`, x + 36, sy + 212);
+      g.fillStyle="#9fbfae"; g.font=`600 34px ${B}`; g.fillText(`last match ${dur(r.prevAvg)}`, x + 36, sy + 262);
     } });
-  sy += 240 + 90;
+  sy += 290 + 90;
   g.fillStyle="#9fbfae"; g.font=`700 44px ${D}`; g.fillText("POINTS PER RUN", 90, sy);
   sy += 30;
   if(!ST.runs.length){ g.fillStyle="#9fbfae"; g.font=`600 42px ${B}`; g.fillText("No runs recorded.", 90, sy+50); }
