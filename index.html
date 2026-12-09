@@ -44,7 +44,7 @@ button{cursor:pointer}
 .btn.small{padding:6px 11px;font-size:.85rem}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .precision{display:flex;align-items:center;gap:14px;justify-content:flex-end}
-#precisionBtn{background:var(--red);color:#fff;border:0;border-radius:14px;font-family:var(--display);font-weight:700;font-size:clamp(1.4rem,3vw,2.1rem);letter-spacing:.08em;padding:18px 26px;box-shadow:0 6px 0 var(--red-dk),0 0 24px rgba(224,56,59,.4);transition:transform .06s}
+#precisionBtn{touch-action:manipulation;-webkit-tap-highlight-color:transparent;background:var(--red);color:#fff;border:0;border-radius:14px;font-family:var(--display);font-weight:700;font-size:clamp(1.4rem,3vw,2.1rem);letter-spacing:.08em;padding:18px 26px;box-shadow:0 6px 0 var(--red-dk),0 0 24px rgba(224,56,59,.4);transition:transform .06s}
 #precisionBtn:active{transform:translateY(4px);box-shadow:0 2px 0 var(--red-dk)}
 #precisionBtn:disabled{filter:grayscale(.7);opacity:.6}
 .tokens{display:flex;flex-direction:column;align-items:center;gap:6px}
@@ -171,6 +171,10 @@ button{cursor:pointer}
 .sheetnote.ok{border-color:var(--glow);color:var(--glow);font-weight:700}
 .sheetnote.bad{border-color:var(--gold);color:var(--fg);background:rgba(255,209,102,.08)}
 .sheetnote code{color:var(--gold)}
+.scrim.confirm{z-index:58}
+.ctteam{font-family:var(--display);font-weight:700;font-size:2rem;color:var(--glow);margin:0 0 14px;text-wrap:balance}
+.ctlabel{display:block;font-size:.8rem;color:var(--muted);margin-bottom:4px}
+.ctsel{width:100%;margin-bottom:18px;background:var(--panel-2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-weight:800;font-size:1rem}
 .linkbtn{background:none;border:0;padding:0;color:var(--gold);font-weight:700;text-decoration:underline;font-size:inherit}
 
 /* print report */
@@ -663,7 +667,7 @@ function render(){
 // Using a precision token means the robot was picked up, so it goes back to the launch area it left from.
 $("precisionBtn").onclick = () => {
   if(tokens()<=0) return;
-  const t = elapsed(); S.prec.push(t); beep(220,.25,"sawtooth",.5);
+  const t = elapsed(); S.prec.push(t); precisionSound();
   if(robotOut()){ closeOpen(t); const side = lastLaunch().side; S.steps.push({type:"in", side, t, prec:true});
     toast(`Precision token used. Robot returned to ${LAUNCH[side].label} launch at ${fmt(t)}.`); }
   else toast(`Precision token used at ${fmt(t)}.`);
@@ -681,9 +685,33 @@ let remainMs = MATCH*1000, endAt = 0, tick = null, counting = false, running = f
 const elapsed = () => Math.round(Math.min(MATCH, MATCH - (running ? Math.max(0,endAt-Date.now()) : remainMs)/1000)*10)/10;
 function showClock(){ const r = Math.ceil(remainMs/1000), c=$("clock"); c.textContent = fmt(r); c.className = (r===0||ended)?"done":r<=30?"warn":""; }
 let AC;
-function beep(f,d,type="square",vol=.9){ try{ AC = AC || new (window.AudioContext||window.webkitAudioContext)(); if(AC.state==="suspended") AC.resume();
-  const o=AC.createOscillator(), g=AC.createGain(); o.type=type; o.frequency.value=f; g.gain.setValueAtTime(vol,AC.currentTime); g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
-  o.connect(g).connect(AC.destination); o.start(); o.stop(AC.currentTime+d); }catch(e){} }
+// Sound setup: on iPhone/iPad, play even when the ring/silent switch is on, and unlock audio on the first tap
+// so the first PRECISION press isn't silent or late.
+try{ if(navigator.audioSession) navigator.audioSession.type = "playback"; }catch(e){}
+function audio(){ try{ AC = AC || new (window.AudioContext||window.webkitAudioContext)(); if(AC.state!=="running") AC.resume(); }catch(e){} return AC; }
+["pointerdown","touchend","keydown"].forEach(ev => document.addEventListener(ev, function unlock(){
+  const a = audio(); if(!a) return;
+  try{ const b = a.createBuffer(1,1,22050), src = a.createBufferSource(); src.buffer = b; src.connect(a.destination); src.start(0); }catch(e){}
+  if(a.state==="running") ["pointerdown","touchend","keydown"].forEach(x => document.removeEventListener(x, unlock, true));
+}, true));
+// PRECISION: the same short tone as before. It waits for the sound system to be ready instead of being
+// dropped, which is what made it skip sometimes (the browser pauses audio after a while or after speech).
+function whenAudioReady(play){
+  const a = audio(); if(!a) return;
+  if(a.state === "running") return play(a);
+  a.resume().then(() => play(a)).catch(() => {});
+}
+function precisionSound(){
+  whenAudioReady(a => { try{
+    const t = a.currentTime + 0.02, o = a.createOscillator(), g = a.createGain();
+    o.type = "sawtooth"; o.frequency.value = 220;
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.26);
+  }catch(e){} });
+}
+function beep(f,d,type="square",vol=.9){ whenAudioReady(a => { try{ const t = a.currentTime + 0.02;
+  const o=a.createOscillator(), g=a.createGain(); o.type=type; o.frequency.value=f; g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t+d); }catch(e){} }); }
 function utter(t){ const u = new SpeechSynthesisUtterance(t); u.volume=1; u.rate=1; u.pitch=.85;
   const v = speechSynthesis.getVoices().find(v=>/en[-_]US/i.test(v.lang)); if(v) u.voice=v; return u; }
 function say(t){ try{ speechSynthesis.speak(utter(t)); }catch(e){} }
@@ -770,7 +798,27 @@ function openAdjust(){
     }, true);
 }
 // Saves the final score, then builds the image and sends it to the sheet. noPlan = after-run scoring (no planned points).
-function saveResult(rows, plan, act, noPlan){
+function saveResult(rows, plan, act, noPlan){ confirmTeam(() => finishSave(rows, plan, act, noPlan)); }
+// Asks "Is this the right team?" on top of the score screen. Cancel leaves the score screen as it was.
+function confirmTeam(go){
+  const layer = document.createElement("div"); layer.className = "scrim confirm";
+  layer.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="ctTitle">
+    <h3 id="ctTitle">Is this the right team?</h3>
+    <p>This score will be saved${SHEET_URL ? ", added to the Google Sheet and emailed" : ""} for:</p>
+    <div class="ctteam" id="ctName">${esc(team().full)}</div>
+    <label class="ctlabel" for="ctSel">Wrong team? Pick the right one:</label>
+    <select id="ctSel" class="ctsel">${TEAMS.map((t,i)=>`<option value="${i}" ${i===S.team?"selected":""}>${esc(t.full)}</option>`).join("")}</select>
+    <div class="mfoot"><button class="btn" data-no>Back to scores</button><button class="btn go" data-yes>Yes, save for ${esc(team().short)}</button></div></div>`;
+  document.body.appendChild(layer);
+  const sel = layer.querySelector("#ctSel"), yes = layer.querySelector("[data-yes]");
+  sel.onchange = () => { const t = TEAMS[+sel.value]; layer.querySelector("#ctName").textContent = t.full; yes.textContent = `Yes, save for ${t.short}`; };
+  const done = () => layer.remove();
+  layer.querySelector("[data-no]").onclick = done;
+  layer.onclick = e => { if(e.target === layer) done(); };
+  yes.onclick = () => { if(+sel.value !== S.team){ S.team = +sel.value; $("team").value = S.team; save(); } done(); go(); };
+  yes.focus({preventScroll:true});
+}
+function finishSave(rows, plan, act, noPlan){
   lastResult = { team: team().full, date: new Date().toLocaleString(), planned: plan, actual: act, noPlan,
     items: rows.map(r=>({label:r.label, planned:r.plan, actual:r.actual, tokens: r.isTok ? r.raw : undefined, time: r.time ?? null, tries: r.tries || 0})),
     route: routeText(), sent: false,
