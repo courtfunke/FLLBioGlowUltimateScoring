@@ -113,7 +113,8 @@ button{cursor:pointer}
 .modal p{margin:0 0 14px;color:var(--muted)}
 .opts{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
 .opt{min-width:84px;padding:14px 16px;border-radius:12px;border:2px solid var(--line);background:var(--panel-2);color:var(--fg);font-family:var(--display);font-weight:700;font-size:1.4rem}
-.opt:hover,.opt.sel{border-color:var(--glow);background:#1d4a35}
+.opt:disabled{opacity:.3;cursor:not-allowed}
+.opt:hover:not(:disabled),.opt.sel{border-color:var(--glow);background:#1d4a35}
 .opt small{display:block;font-family:var(--body);font-size:.72rem;font-weight:600;color:var(--muted)}
 .mfoot{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 .btn.red{background:var(--red);border-color:var(--red);color:#fff}
@@ -371,7 +372,10 @@ const openMission = () => S.steps.find(s => s.type==="mission" && s.ts===null);
 const closeOpen = t => { const o = openMission(); if(o) o.ts = Math.max(o.t, t); return o; };
 const team = () => TEAMS[S.team] || TEAMS[0];
 const tokens = () => Math.max(0, 6 - S.prec.length);
-const planned = () => { const p={}; S.steps.forEach(s => { if(s.type==="mission") p[s.id]=Math.max(p[s.id]??0, s.points||0); }); return p; };
+// A mission's score = all its attempts added together, never more than the mission's maximum.
+// (Exploding Seeds: 10 on the first try + 20 on the second = 30.)
+const maxPts = id => Math.max(...MISSIONS[id].opts);
+const planned = () => { const p={}; S.steps.forEach(s => { if(s.type==="mission") p[s.id]=Math.min(maxPts(s.id), (p[s.id]??0) + (s.points||0)); }); return p; };
 const attempts = id => S.steps.filter(s=>s.type==="mission"&&s.id===id);
 // Time on a mission = from clicking the mission to clicking its score, added up over every attempt.
 const stepTime = s => Math.max(0, (s.ts ?? s.t) - s.t);
@@ -450,9 +454,10 @@ function askPoints(id, done, box, editIdx){
   const o = [0, ...MISSIONS[id].opts];
   const prev = attempts(id).filter(s => S.steps.indexOf(s) !== editIdx);
   const n = editIdx !== undefined ? attempts(id).indexOf(S.steps[editIdx]) + 1 : prev.length + 1;
-  const note = prev.length ? `This is attempt ${n}. Other attempts: ${prev.map(s=>s.points).join(", ")} pts. The mission only counts once, so your best attempt is what scores.` : `Choose 0 if the robot is only passing through or setting up.`;
+  const cap = maxPts(id), used = prev.reduce((a,s)=>a+(s.points||0),0), left = Math.max(0, cap - used);
+  const note = prev.length ? `This is attempt ${n}. Other attempts already earned ${used} of the ${cap} points this mission can give, so this attempt can add up to ${left} more.` : `Choose 0 if the robot is only passing through or setting up.`;
   modal(`<h3>${mLabel(id)}${n>1?` · attempt ${n}`:""}</h3><p>How many points do you plan to earn on this visit? ${note}</p>
-    <div class="opts">${o.map(v=>`<button class="opt ${editIdx!==undefined&&S.steps[editIdx].points===v?"sel":""}" data-v="${v}">${v}<small>${v===0?"no points":isBonus(id,v)?"(bonus points)":"points"}</small></button>`).join("")}</div>
+    <div class="opts">${o.map(v=>`<button class="opt ${editIdx!==undefined&&S.steps[editIdx].points===v?"sel":""}" data-v="${v}" ${v>left?"disabled":""}>${v}<small>${v>left?"over max":v===0?"no points":isBonus(id,v)?"(bonus points)":"points"}</small></button>`).join("")}</div>
     <div class="mfoot"><button class="btn" data-x>Cancel</button></div>`,
     m => m.querySelectorAll("[data-v]").forEach(b => b.onclick = () => {
       if(box) S.boxes[box] = id;
@@ -597,7 +602,7 @@ function runStats(){
   S.steps.forEach(s => {
     if(s.type==="out"){ if(lastIn){ const g = Math.max(0, s.t - lastIn.t); gaps.push(g); bySide[lastIn.side].push(g); } cur = {side:s.side, start:s.t, end:null, endSide:null, pts:0}; runs.push(cur); }
     else if(s.type==="in"){ if(cur){ cur.end = s.t; cur.endSide = s.side; cur = null; } lastIn = s; }
-    else if(cur){ const before = best[s.id]||0; best[s.id] = Math.max(before, s.points||0); cur.pts += best[s.id] - before; }
+    else if(cur){ const before = best[s.id]||0; best[s.id] = Math.min(maxPts(s.id), before + (s.points||0)); cur.pts += best[s.id] - before; }
   });
   const now = elapsed();
   runs.forEach(r => { r.open = r.end===null; r.len = Math.max(0, (r.open ? now : r.end) - r.start); });
@@ -770,7 +775,7 @@ function openScoring(){ if(S.live) openAdjust(); else openAfterScoring(); }
 let lastResult = null;
 function openAdjust(){
   const p = planned();
-  const rows = ORDER.map(id => ({key:"m"+id, id, label:mLabel(id), plan:p[id]||0, opts:[0,...MISSIONS[id].opts], time:missionTime(id), tries:attempts(id).length}));
+  const rows = ORDER.map(id => ({key:"m"+id, id, label:mLabel(id), plan:p[id]||0, opts:[...new Set([0,...MISSIONS[id].opts, p[id]||0])].sort((a,b)=>a-b), time:missionTime(id), tries:attempts(id).length}));
   rows.push({key:"prec", label:"Precision tokens remaining", plan:50, isTok:true, opts:[0,1,2,3,4,5,6], def:tokens()});
   rows.push({key:"insp", label:"Equipment inspection", plan:20, opts:[0,20]});
   rows.push({key:"m10", label:"M10 Fragile Microhabitats", plan:20, opts:[20,10,0], names:{20:"No damage (20)",10:"Reduced by 10 (10)",0:"Reduced by 20 (0)"}});
@@ -843,7 +848,7 @@ function openAfterScoring(){
       <small>${fmt(s.t)} – ${fmt(s.ts ?? s.t)} · ${dur(stepTime(s))} on mission</small></div>
       <div class="opts">${[0,...MISSIONS[s.id].opts].map(o=>`<button class="opt ${pick[v.i]===o?"sel":""}" data-i="${v.i}" data-v="${o}">${o}${isBonus(s.id,o)?`<small>(bonus points)</small>`:""}</button>`).join("")}</div></div>`; }).join("");
   modal(`<h3>Score this match</h3>
-    <p>${esc(team().full)} · Here is every mission you clicked, in order. Pick the points each one earned. A mission only counts once, so if you tried it more than once, its best try counts.</p>
+    <p>${esc(team().full)} · Here is every mission you clicked, in order. Pick the points each one earned. If a mission was tried more than once, the tries are added together, up to that mission's maximum. Choices that would go over the maximum are greyed out.</p>
     <div class="totals"><div><span>Total score</span><b id="aTot" style="color:var(--glow)">0</b></div><div><span>Missions left to score</span><b id="aLeft">0</b></div></div>
     ${list || `<p class="empty">No missions were clicked during this match.</p>`}
     <div class="tablewrap" style="margin-top:14px"><table class="adj"><thead><tr><th>Also counted</th><th>Result</th><th class="num">Points</th></tr></thead><tbody>
@@ -851,7 +856,11 @@ function openAfterScoring(){
     </tbody></table></div>
     <div class="mfoot"><button class="btn" data-x>Back to map</button><button class="btn go" data-save>Save score &amp; make map image</button></div>`, m => {
       const calc = () => {
-        const best = {}; visits.forEach(v => { best[v.s.id] = Math.max(best[v.s.id] ?? 0, pick[v.i] ?? 0); });
+        const best = {}; visits.forEach(v => { best[v.s.id] = Math.min(maxPts(v.s.id), (best[v.s.id] ?? 0) + (pick[v.i] ?? 0)); });
+        // grey out choices that would push a mission's tries over its maximum
+        visits.forEach(v => { const others = visits.filter(w => w.s.id===v.s.id && w.i!==v.i).reduce((a,w)=>a+(pick[w.i]??0),0);
+          const left = maxPts(v.s.id) - others;
+          m.querySelectorAll(`[data-i="${v.i}"]`).forEach(b => { b.disabled = +b.dataset.v > left; }); });
         let tot = Object.values(best).reduce((a,b)=>a+b,0);
         extra.forEach(r => { const v = +m.querySelector("#aft-"+r.key).value, pts = r.isTok ? PREC[v] : v; r.raw = v; r.actual = pts; tot += pts; m.querySelector("#aftp-"+r.key).textContent = pts; });
         m.querySelector("#aTot").textContent = tot;
